@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 # validation json to py obj
 from pydantic import BaseModel
+from typing import List
 
 import os
 from rag_pipeline import RAGPipeline

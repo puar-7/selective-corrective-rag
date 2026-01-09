@@ -28,29 +28,43 @@ with st.sidebar:
     uploaded_file = st.file_uploader(
         "Choose a file",
         type=["pdf", "txt"],
+        accept_multiple_files=True, #allow multi upload
         help="Upload PDF or TXT files"
     )
-    
-    if uploaded_file is not None:
-        if st.button("Process Document"): # prevent repeated upload
-            with st.spinner("Processing document..."):
-                try:
-                    # Send file to FastAPI backend
-                    files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
-                    response = requests.post(f"{API_URL}/upload", files=files) #http req
+
+    if uploaded_file:
+        if st.button("Process Documents"): # prevent repeated upload
+            with st.spinner("Processing documents..."):
+                results = []
+                progress_bar = st.progress(0)
+
+                for idx, file in enumerate(uploaded_file):
+                    try:
+                        # Send each file to FastAPI backend
+                        files = {"file": (file.name, file, file.type)}
+                        response = requests.post(f"{API_URL}/upload", files=files) #http req
+                        
+                        if response.status_code == 200: # upload, chunk, embed, faiss store done 
+                            result = response.json()
+                            results.append(f"✅ {file.name}: {result['chunks_created']} chunks")
+                        else:
+                            results.append(f"❌ {file.name}: {response.text}")
                     
-                    if response.status_code == 200: # upload, chunk, embed, faiss store done 
-                        result = response.json()
-                        st.success(f" {result['message']}")
-                        st.info(f"Created {result['chunks_created']} chunks")
+                    except requests.exceptions.ConnectionError:
+                        results.append(f"❌ {file.name}: Cannot connect to backend")
+                    except Exception as e:
+                        results.append(f"❌ {file.name}: {str(e)}")
+
+                    # Update progress
+                    progress_bar.progress((idx + 1) / len(uploaded_file))
+
+                # Display all results 
+                for result in results:
+                    if "✅" in result:
+                        st.success(result)
                     else:
-                        st.error(f"Error: {response.text}")
-                
-                except requests.exceptions.ConnectionError:
-                    st.error(" Cannot connect to backend. Make sure FastAPI is running on port 8000")
-                except Exception as e:
-                    st.error(f"Error: {str(e)}")
-    
+                        st.error(result)
+
     st.divider()
     
     # Clear database button
