@@ -1,6 +1,6 @@
 import os
 import shutil # for file op -- moving copy etc
-
+from dotenv import load_dotenv
 #for loading docs
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 #split texxt sematically -- legal docs
@@ -10,7 +10,14 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 #connection to local llama
 from langchain_ollama import OllamaLLM
+from pathlib import Path
 
+from langchain_huggingface import HuggingFaceEndpoint, ChatHuggingFace
+
+
+# Load .env using an absolute path to avoid directory issues
+env_path = Path(__file__).resolve().parent / ".env"
+load_dotenv(dotenv_path=env_path)
 
 class RAGPipeline:
     """
@@ -22,6 +29,14 @@ class RAGPipeline:
 
     def __init__(self):
         print("Initializing RAG Pipeline...")
+
+        
+
+        # Retrieve the token from the environment
+        hf_token = os.getenv("HUGGINGFACEHUB_API_TOKEN") #
+
+        if not hf_token:
+            raise ValueError("HUGGINGFACEHUB_API_TOKEN not found in .env file")
 
         # Embeddings
         self.embeddings = HuggingFaceEmbeddings(
@@ -44,10 +59,20 @@ class RAGPipeline:
             self.vectorstore = None
 
         # wrapper Ollama
-        self.llm = OllamaLLM(
-            model="llama3.2:3b",
-            temperature=0.7 # [ detm, hall]
-        )
+        # self.llm = OllamaLLM(
+        #     model="llama3.2:3b",
+        #     temperature=0.7 # [ detm, hall]
+        # )
+
+        endpoint = HuggingFaceEndpoint(
+    repo_id="meta-llama/Llama-3.2-3B-Instruct",
+    huggingfacehub_api_token=hf_token,
+    temperature=0.7,
+    max_new_tokens=512,
+    top_p=0.95
+)
+
+        self.llm = ChatHuggingFace(llm=endpoint)
 
         # Text splitter
         self.text_splitter = RecursiveCharacterTextSplitter(
@@ -125,10 +150,13 @@ Question: {question}
 Answer:
 """
 
-            response = self.llm.invoke(prompt) # -- doesn't always return string so below safety used
+            response = self.llm.invoke([
+    ("system", "You are a helpful assistant that answers questions using provided context."),
+    ("user", prompt)
+])
 
             # if has . content use it else treat as string i.e contennt only 
-            answer = response.content if hasattr(response, "content") else response 
+            answer = response.content 
 
             sources = [ # just for display on frontend -- llm no need as context for that used 
                 {
