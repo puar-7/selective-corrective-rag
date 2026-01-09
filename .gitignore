@@ -1,0 +1,14 @@
+# Python environment
+venv/
+__pycache__/
+*.pyc
+
+# Local Data (Crucial for your RAG)
+faiss_index/
+uploads/
+
+# Environment variables
+.env
+
+# OS specific
+.DS_Store
