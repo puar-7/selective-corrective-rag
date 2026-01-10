@@ -90,12 +90,19 @@ for message in st.session_state.messages:
         st.markdown(message["content"]) # markdown bcoz llm response might contain bullet, bold and code 
         
         # Show sources if available
-        if "sources" in message and message["sources"]:
-            with st.expander(" View Sources"): #expandable panel
-                for i, source in enumerate(message["sources"]):
+        if "local_sources" in message and message["local_sources"]:
+            with st.expander(" View Local Document Sources"): #expandable panel
+                for i, source in enumerate(message["local_sources"]):
                     st.markdown(f"**Source {i+1}:**")
                     st.text(source["content"])
                     st.json(source["metadata"])
+
+        if "web_sources" in message and message["web_sources"]:
+            with st.expander(" View Web Sources"):
+                for i, source in enumerate(message["web_sources"]):
+                    st.markdown(f"**Source {i+1}:**")
+                    st.text(source["content"])
+                    st.json(source["metadata"])            
 
 # Render i/p box, wait for enter and return none or str
 if prompt := st.chat_input("Ask a question about your documents..."):
@@ -119,24 +126,33 @@ if prompt := st.chat_input("Ask a question about your documents..."):
                 if response.status_code == 200:
                     result = response.json()
                     answer = result["answer"]
-                    sources = result["sources"]
+                    local_sources = result["local_sources"]
+                    web_sources = result["web_sources"]
                     
                     # Display answer
                     st.markdown(answer)
                     
                     # Display sources --> current one as not in session state
-                    if sources:
-                        with st.expander(" View Sources"):
-                            for i, source in enumerate(sources):
+                    if local_sources:
+                        with st.expander(" View Local Document Sources"):
+                            for i, source in enumerate(local_sources):
                                 st.markdown(f"**Source {i+1}:**")
                                 st.text(source["content"])
                                 st.json(source["metadata"])
+
+                    if web_sources:
+                        with st.expander(" View Web Sources"):
+                            for i, source in enumerate(web_sources):
+                                st.markdown(f"**Source {i+1}:**")
+                                st.text(source["content"])
+                                st.json(source["metadata"])            
                     
                     # Add assistant message to chat
                     st.session_state.messages.append({
                         "role": "assistant",
                         "content": answer,
-                        "sources": sources
+                        "local_sources": local_sources,
+                        "web_sources": web_sources
                     })
                 else:
                     error_msg = f"Error: {response.text}" #backend error

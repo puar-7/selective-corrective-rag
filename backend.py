@@ -71,9 +71,12 @@ async def upload_document(file: UploadFile = File(...)): # bcoz asgi vs wsgi
             "filename": file.filename,
             "chunks_created": num_chunks
         }
-    
+
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 
 @app.post("/query")
@@ -96,9 +99,12 @@ async def query_documents(request: QueryRequest):
         return {
             "question": request.question,
             "answer": result["answer"],
-            "sources": result["sources"] # for hallucination debug
+            "local_sources": result["local_sources"] # for hallucination debug
+            ,"web_sources": result["web_sources"]
         }
     
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -109,6 +115,8 @@ async def clear_database():
     try:
         rag.clear_database()
         return {"message": "Database cleared successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
