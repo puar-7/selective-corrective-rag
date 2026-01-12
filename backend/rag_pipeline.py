@@ -164,44 +164,43 @@ class RAGPipeline:
             }
 
         try:
-            # FIXED: Retrieve from local documents with relevance filtering
+            # FIXED: Retrieve from local documents WITHOUT relevance filtering
             print("Retrieving from local documents...")
             
-            # Get documents with similarity scores (lower score = better match for FAISS L2 distance)
-            docs_and_scores = self.vectorstore.similarity_search_with_score(question, k=5)
+            # CHANGED: Retrieve top 3 documents (reduced from 5 to avoid context overflow)
+            # Let LLM judge relevance instead of using threshold
+            docs_and_scores = self.vectorstore.similarity_search_with_score(question, k=3)
             
-            # ADDED: Filter out irrelevant documents using similarity threshold
-            # Typical FAISS L2 distances: < 1.0 = very relevant, < 1.5 = relevant, > 1.5 = likely irrelevant
+            # CHANGED: Keep ALL retrieved documents, no filtering
             local_docs = []
-            relevance_threshold = 1.8  # Adjust based on your needs
-            
             for doc, score in docs_and_scores:
-                if score < relevance_threshold:
-                    local_docs.append({
-                        "content": doc.page_content,
-                        "metadata": {
-                            **doc.metadata,
-                            "source": "local",
-                            "relevance_score": float(score)  # Add score for debugging
-                        }
-                    })
+                local_docs.append({
+                    "content": doc.page_content,
+                    "metadata": {
+                        **doc.metadata,
+                        "source": "local",
+                        "relevance_score": float(score)  # Keep score for debugging
+                    }
+                })
             
-            print(f"Found {len(local_docs)} relevant local documents (out of {len(docs_and_scores)} retrieved)")
+            print(f"Retrieved {len(local_docs)} local documents")
             
-            # FIXED: ALWAYS perform web search (not just as fallback)
+            # FIXED: ALWAYS perform web search for supplementary information
             print("Retrieving from web...")
             web_docs = self.retrieve_from_web(question)
 
-            # CHANGED: Build separate contexts with clear labels and separators
+            # CHANGED: Build context with proper chunk labeling (not separate "documents")
             local_context = ""
             if local_docs:
-                local_context = "\n\n---\n\n".join([
-                    f"Local Document {i+1}:\n{doc['content']}" 
+                # Get document title from first chunk's metadata for proper labeling
+                doc_title = local_docs[0]['metadata'].get('title', 'Uploaded Document')
+                local_context = f"Below are the top {len(local_docs)} most relevant sections from your uploaded document '{doc_title}'. They may or may not be directly relevant to the question - use your judgment:\n\n"
+                local_context += "\n\n---\n\n".join([
+                    f"Section {i+1} (Page {doc['metadata'].get('page', 'N/A')}):\n{doc['content']}" 
                     for i, doc in enumerate(local_docs)
                 ])
             else:
-                # ADDED: Explicit message when no relevant local docs found
-                local_context = "No relevant local documents found for this question."
+                local_context = "No local documents are available in the database."
             
             web_context = ""
             if web_docs:
@@ -212,31 +211,58 @@ class RAGPipeline:
             else:
                 web_context = "No web sources available."
 
-            # FIXED: Enhanced prompt with explicit instructions to prevent hallucination
+            # FIXED: Stronger prompt emphasizing honesty about irrelevant content
             prompt = f"""You are a helpful assistant. Answer the following question using the provided context.
 
-CRITICAL INSTRUCTIONS:
-1. If you see "No relevant local documents found" below, DO NOT invent or reference local documents - be honest that the answer comes from web sources
-2. DO NOT make up document references like "Local Document 1" or "Local Document 5" unless they are explicitly provided above
-3. If local documents ARE provided and relevant, prioritize them as the PRIMARY source
-4. Use Web Sources when local documents are not available or to supplement
-5. PARAPHRASE and integrate information in your own words - do NOT copy-paste
-6. Be explicit and honest about which source you're using: "Based on web sources..." or "According to your uploaded document..."
-7. If you cannot answer from the provided sources, say so clearly
+CRITICAL RULE - READ CAREFULLY:
+Only reference the local document if it ACTUALLY discusses the topic being asked about. Do NOT mention the local document unless it contains relevant information.
 
-LOCAL DOCUMENTS (PRIMARY SOURCE):
+EVALUATION PROCESS:
+1. Read the question carefully
+2. Read the local document sections below
+3. Ask yourself: "Does this document actually discuss this topic?" (Be honest!)
+   - If YES (document discusses the topic) → Use local as PRIMARY source
+   - If NO (document is about something else) → DO NOT mention the document at all
+
+IF THE LOCAL SECTIONS ARE RELEVANT TO THE QUESTION:
+- Start with: "According to your uploaded document..." or "Based on your document..."
+- Base 80-90% of your answer on the local document
+- Use web sources only for brief supplementary details (1-2 sentences max)
+- The document should be your main source of truth
+
+IF THE LOCAL SECTIONS ARE NOT RELEVANT (about a different topic entirely):
+- Start with: "Your uploaded document doesn't contain information about this topic."
+- Then provide a complete answer using ONLY web sources
+- DO NOT try to connect the document to unrelated topics
+- DO NOT say "Based on the document and web sources" when the document is irrelevant
+
+EXAMPLE OF WHAT NOT TO DO:
+❌ Question: "What is GSOC?" (when document is about LangGraph)
+❌ Wrong: "Based on the provided document and web sources, GSOC is..."
+✓ Correct: "Your uploaded document doesn't cover this topic. Based on web sources, GSOC is..."
+
+ALWAYS:
+- Be honest about source relevance
+- Paraphrase in your own words
+- Never force connections between unrelated topics
+
+---
+
+LOCAL DOCUMENT SECTIONS:
 {local_context}
 
-WEB SOURCES (SUPPLEMENTARY):
+WEB SOURCES:
 {web_context}
+
+---
 
 QUESTION: {question}
 
-ANSWER (be honest about which sources you're actually using):"""
+Provide a natural answer (remember: only mention the local document if it actually discusses this topic):"""
 
-            # FIXED: Added better system message emphasizing honesty and preventing hallucination
+            # FIXED: Even stronger system message about honesty
             response = self.llm.invoke([
-                ("system", "You are a helpful and honest assistant. Never invent or hallucinate document references. Only cite sources that are explicitly provided to you. Always paraphrase information in your own words rather than copying verbatim. Be clear about whether your answer comes from local documents or web sources."),
+                ("system", "You are a helpful and brutally honest assistant. Your most important job is to determine if the local document actually discusses the topic being asked about. If the document is irrelevant or about a completely different topic, you MUST say so explicitly and NOT mention it in your answer. Only cite the local document when it genuinely contains relevant information. Never force connections between unrelated topics. When the document is relevant, use it as your primary source (80-90%). When irrelevant, use only web sources. Write naturally without step labels."),
                 ("user", prompt)
             ])
 
