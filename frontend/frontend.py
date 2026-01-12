@@ -7,9 +7,10 @@
 import streamlit as st
 import requests # comm happens via http(rest) methods not directly fastapi 
 import json
+import os
 
 #  backend URL
-API_URL = "http://localhost:8000"
+API_URL = os.getenv("API_URL", "http://localhost:8000")
 
 # Configure Streamlit page
 st.set_page_config(

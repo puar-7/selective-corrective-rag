@@ -53,8 +53,9 @@ class RAGPipeline:
 
         # Vector store path for storing embeddings on disk
         self.vector_store_path = "./faiss_index"
+        index_file = os.path.join(self.vector_store_path, "index.faiss")
 
-        if os.path.exists(self.vector_store_path): #obj 
+        if os.path.exists(index_file): #obj 
             print("Loading existing FAISS index...")
             self.vectorstore = FAISS.load_local(
                 self.vector_store_path,
@@ -172,7 +173,7 @@ class RAGPipeline:
             # ADDED: Filter out irrelevant documents using similarity threshold
             # Typical FAISS L2 distances: < 1.0 = very relevant, < 1.5 = relevant, > 1.5 = likely irrelevant
             local_docs = []
-            relevance_threshold = 1.5  # Adjust based on your needs
+            relevance_threshold = 1.8  # Adjust based on your needs
             
             for doc, score in docs_and_scores:
                 if score < relevance_threshold:
