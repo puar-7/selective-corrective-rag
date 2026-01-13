@@ -1,127 +1,111 @@
-# to create web server, streaming using async, file input indication 
 from fastapi import FastAPI, UploadFile, File, HTTPException
-
-# front -- 8501,  Backend -- 8000  (to make same origin)
 from fastapi.middleware.cors import CORSMiddleware
-
-# validation json to py obj
 from pydantic import BaseModel
-from typing import List
-
 import os
+import uuid # for generating unique thread_ids
 from rag_pipeline import RAGPipeline
 
-# obj 
-app = FastAPI(title="Simple RAG API")
+app = FastAPI(title="Agentic RAG API")
 
-
+# front -- 8501, Backend -- 8000
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # for all since no production
+    allow_origins=["*"],
     allow_credentials=True,
-    allow_methods=["*"], #any http method 
-    allow_headers=["*"], #not reqd but for auth if needed 
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-# load embedding, faiss, llm and splitting 
+# Initialize the new Agentic Pipeline
 rag = RAGPipeline()
+os.makedirs("uploads", exist_ok=True)
 
-
-os.makedirs("uploads", exist_ok=True) #no excep if exists
-
-
-# validation in json
-class QueryRequest(BaseModel):
+# --- Data Models ---
+class ChatRequest(BaseModel):
     question: str
+    thread_id: str = None # If None, we create a new conversation
 
+class ApproveRequest(BaseModel):
+    thread_id: str
+    approved_answer: str
 
-# just for debugging to see if back even running 
+# --- Endpoints ---
+
 @app.get("/")
 async def root():
-    """Health check endpoint"""
-    return {"message": "RAG API is running", "status": "healthy"}
+    return {"message": "Agentic RAG API is running", "status": "healthy"}
 
-
-@app.post("/upload")            # for large file streaming not all at once --> effi
-async def upload_document(file: UploadFile = File(...)): # bcoz asgi vs wsgi
-    """
-    Upload and process a document
-    Steps:
-    1. Save uploaded file
-    2. Load and split document using LangChain
-    3. Create embeddings and store in faiss
-    """
+@app.post("/upload")
+async def upload_document(file: UploadFile = File(...)):
+    """Upload and process document (unchanged logic)"""
     try:
-        # Save file temporarily
         file_path = f"uploads/{file.filename}"
-        with open(file_path, "wb") as f: # wb --> good for pdf
-            content = await file.read() #--> to read all uploaded file into mem once (raw bytes)
+        with open(file_path, "wb") as f: 
+            content = await file.read()
             f.write(content) 
         
-        # Process document with LangChain
         num_chunks = rag.add_document(file_path)
-        # basically doc loader,
-        # spitter - overlap,
-        # embedding , 
-        # vector store
-
-        # so frontend can verify 
+        
         return {
             "message": "Document uploaded successfully",
             "filename": file.filename,
             "chunks_created": num_chunks
         }
-
-    except HTTPException:
-        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
-
-@app.post("/query")
-async def query_documents(request: QueryRequest):
+@app.post("/chat")
+async def start_chat(request: ChatRequest):
     """
-    Query the RAG system
-    Steps:
-    1. Embed the question
-    2. Retrieve relevant chunks from faiss
-    3. Send chunks + question to LLaMA via LangChain
-    4. Return generated answer
+    STEP 1: Start the Agent
+    - Agent runs tools -> Generates Draft
+    - STOPS at 'Human Verification'
+    - Returns Draft + Thread ID to frontend
     """
     try:
-        if not request.question: # to prevent emptty embedding --> client error
+        if not request.question:
             raise HTTPException(status_code=400, detail="Question cannot be empty")
         
-        # embed ques,  simi search, retrieve top k chunk, construct prompt , llm call
-        result = rag.query(request.question)
+        # Generate new ID if not provided (start of convo)
+        t_id = request.thread_id or str(uuid.uuid4())
+        
+        # Run agent until interrupt
+        draft_answer = rag.ask(request.question, t_id)
         
         return {
-            "question": request.question,
-            "answer": result["answer"],
-            "local_sources": result["local_sources"] # for hallucination debug
-            ,"web_sources": result["web_sources"]
+            "thread_id": t_id,
+            "draft_answer": draft_answer,
+            "status": "review_required" # Signal to UI to show editor
         }
     
-    except HTTPException:
-        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/approve")
+async def approve_response(request: ApproveRequest):
+    """
+    STEP 2: Human Approval
+    - Receives edited/approved text
+    - Resumes agent to finish the loop
+    """
+    try:
+        result = rag.approve(request.thread_id, request.approved_answer)
+        return {
+            "status": "completed", 
+            "final_answer": request.approved_answer,
+            "system_message": result
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/clear")
 async def clear_database():
-    """Clear all documents from the vector database"""
     try:
         rag.clear_database()
         return {"message": "Database cleared successfully"}
-    except HTTPException:
-        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
 if __name__ == "__main__":
     import uvicorn
-    
     uvicorn.run(app, host="0.0.0.0", port=8000)
