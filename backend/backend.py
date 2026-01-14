@@ -1,101 +1,69 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel # for request body validation
 import os
-import uuid # for generating unique thread_ids
+import uvicorn
+
+# Import the agentic pipeline
 from rag_pipeline import RAGPipeline
 
-app = FastAPI(title="Agentic RAG API")
+app = FastAPI(title="Agentic RAG API") # create instance of FastAPI
 
-# front -- 8501, Backend -- 8000
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=["*"], # allow all origins
+    allow_credentials=True, # allow credentials
+    allow_methods=["*"], # allow all methods
+    allow_headers=["*"],#auth security content etc
 )
 
-# Initialize the new Agentic Pipeline
+# Initialize the Graph Pipeline
 rag = RAGPipeline()
+
 os.makedirs("uploads", exist_ok=True)
 
-# --- Data Models ---
-class ChatRequest(BaseModel):
+class QueryRequest(BaseModel):
     question: str
-    thread_id: str = None # If None, we create a new conversation
 
-class ApproveRequest(BaseModel):
-    thread_id: str
-    approved_answer: str
-
-# --- Endpoints ---
-
+#return JSON response for health check
 @app.get("/")
 async def root():
     return {"message": "Agentic RAG API is running", "status": "healthy"}
 
 @app.post("/upload")
 async def upload_document(file: UploadFile = File(...)):
-    """Upload and process document (unchanged logic)"""
     try:
-        file_path = f"uploads/{file.filename}"
-        with open(file_path, "wb") as f: 
-            content = await file.read()
-            f.write(content) 
+        file_path = f"uploads/{file.filename}" # save to uploads directory
+        with open(file_path, "wb") as f: #write binary for pdfs
+            content = await file.read() #async read
+            f.write(content)
         
-        num_chunks = rag.add_document(file_path)
+        num_chunks = rag.add_document(file_path) # calls the RAGPipeline method to process and add document
         
         return {
-            "message": "Document uploaded successfully",
+            "message": "Document processed successfully",
             "filename": file.filename,
             "chunks_created": num_chunks
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/chat")
-async def start_chat(request: ChatRequest):
-    """
-    STEP 1: Start the Agent
-    - Agent runs tools -> Generates Draft
-    - STOPS at 'Human Verification'
-    - Returns Draft + Thread ID to frontend
-    """
+@app.post("/query")
+async def query_documents(request: QueryRequest):
     try:
         if not request.question:
             raise HTTPException(status_code=400, detail="Question cannot be empty")
         
-        # Generate new ID if not provided (start of convo)
-        t_id = request.thread_id or str(uuid.uuid4())
-        
-        # Run agent until interrupt
-        draft_answer = rag.ask(request.question, t_id)
+        # This now triggers the LangGraph workflow
+        result = rag.query(request.question)
         
         return {
-            "thread_id": t_id,
-            "draft_answer": draft_answer,
-            "status": "review_required" # Signal to UI to show editor
+            "question": request.question,
+            "answer": result["answer"],
+            "local_sources": result["local_sources"],
+            "web_sources": result["web_sources"]
         }
-    
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/approve")
-async def approve_response(request: ApproveRequest):
-    """
-    STEP 2: Human Approval
-    - Receives edited/approved text
-    - Resumes agent to finish the loop
-    """
-    try:
-        result = rag.approve(request.thread_id, request.approved_answer)
-        return {
-            "status": "completed", 
-            "final_answer": request.approved_answer,
-            "system_message": result
-        }
-    except Exception as e:
+    except Exception as e: # need to be more precice in production but 500 okay for now
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/clear")
@@ -107,5 +75,4 @@ async def clear_database():
         raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
-    import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
