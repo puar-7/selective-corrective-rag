@@ -20,6 +20,13 @@ from langchain_community.tools.tavily_search import TavilySearchResults
 #std for metadata and document representation
 from langchain_core.documents import Document
 
+# ... existing imports ...
+from langchain_community.retrievers import BM25Retriever
+from langchain_classic.retrievers.ensemble import EnsembleRetriever
+
+
+import pickle # Needed to save the keyword index to disk
+
 #for propmt construction and output parsing
 from langchain_core.prompts import PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
@@ -76,8 +83,17 @@ class RAGPipeline:
         )
         self.llm = ChatHuggingFace(llm=endpoint)
 
+        self.all_chunks = []  # Store all document chunks
+        
+        # Try to load existing chunks
+        self.chunks_path = "./all_chunks.pkl"
+        if os.path.exists(self.chunks_path):
+            with open(self.chunks_path, "rb") as f:
+                self.all_chunks = pickle.load(f)
+
         # 3. Vector Store Setup
         self.vector_store_path = "./faiss_index"
+        self.bm25_path = "./bm25_index.pkl" # Path for keyword index
         index_file = os.path.join(self.vector_store_path, "index.faiss")
         
         if os.path.exists(index_file):
@@ -90,9 +106,29 @@ class RAGPipeline:
         else:
             self.vectorstore = None
 
+        if os.path.exists(self.bm25_path):
+            with open(self.bm25_path, "rb") as f:
+                self.bm25_retriever = pickle.load(f)
+        else:
+            self.bm25_retriever = None    
+
+        # Create Ensemble (Hybrid) if both exist
+        if self.vectorstore and self.bm25_retriever:
+            self.ensemble_retriever = EnsembleRetriever(
+                retrievers=[
+                    self.bm25_retriever,
+                    self.vectorstore.as_retriever(search_kwargs={"k": 3})
+                ],
+                weights=[0.4, 0.6] # 40% keyword, 60% semantic (adjust as needed)
+            )
+        else:
+            self.ensemble_retriever = None    
+
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=1500, chunk_overlap=300
         )
+
+        
 
         # 4. Build the Graph (compiles it)
         self.app = self.build_graph()
@@ -112,8 +148,8 @@ class RAGPipeline:
         print("---RETRIEVE FROM LOCAL---")
         question = state["question"]
         
-        if self.vectorstore is None:
-            print("  ⚠️  No local documents available")
+        if self.ensemble_retriever is None:
+            print("  ⚠️  No index available")
             return {
                 "documents": [], 
                 "question": question,
@@ -121,7 +157,7 @@ class RAGPipeline:
             }
 
         try: #cosine similarity performed
-            documents = self.vectorstore.similarity_search(question, k=3)
+            documents = self.ensemble_retriever.invoke(question)
             print(f"  ✓ Retrieved {len(documents)} documents")
             return {
                 "documents": documents, 
@@ -572,6 +608,7 @@ Answer only 'yes' or 'no'. No explanation."""
             documents = loader.load()
             chunks = self.text_splitter.split_documents(documents)
 
+            # 1. Add to FAISS (semantic index)
             if self.vectorstore is None:
                 self.vectorstore = FAISS.from_documents(chunks, self.embeddings)
             else:
@@ -580,7 +617,33 @@ Answer only 'yes' or 'no'. No explanation."""
             os.makedirs(self.vector_store_path, exist_ok=True)
             self.vectorstore.save_local(self.vector_store_path)
 
-            print(f"✓ Added document: {file_path} ({len(chunks)} chunks)")
+            # 2. Add to chunks list (for BM25)
+            self.all_chunks.extend(chunks)
+            
+            # Save chunks list to disk
+            with open(self.chunks_path, "wb") as f:
+                pickle.dump(self.all_chunks, f)
+            
+            # 3. Rebuild BM25 with ALL documents
+            self.bm25_retriever = BM25Retriever.from_documents(self.all_chunks)
+            self.bm25_retriever.k = 3 # Retrieve top 3 keyword matches
+            
+            # Save BM25 to disk
+            with open(self.bm25_path, "wb") as f:
+                pickle.dump(self.bm25_retriever, f)
+
+            # 4. Re-initialize Ensemble (Hybrid)
+            self.ensemble_retriever = EnsembleRetriever(
+                retrievers=[
+                    self.bm25_retriever,
+                    self.vectorstore.as_retriever(search_kwargs={"k": 3})
+                ],
+                weights=[0.4, 0.6] # 40% keyword, 60% semantic
+            )
+
+            print(f"✓ Added document to Hybrid Index: {file_path} ({len(chunks)} new chunks)")
+            print(f"✓ Total chunks in index: {len(self.all_chunks)}")
+
             return len(chunks)
             
         except Exception as e:
@@ -590,9 +653,24 @@ Answer only 'yes' or 'no'. No explanation."""
     def clear_database(self):
         """Clear FAISS index"""
         try:
+            # Clear FAISS vector store
             if os.path.exists(self.vector_store_path):
                 shutil.rmtree(self.vector_store_path)
+            
+            # Clear BM25 index
+            if os.path.exists(self.bm25_path):
+                os.remove(self.bm25_path)
+            
+            # Clear chunks list
+            if os.path.exists(self.chunks_path):
+                os.remove(self.chunks_path)
+            
+            # Reset in-memory references
             self.vectorstore = None
+            self.bm25_retriever = None
+            self.ensemble_retriever = None
+            self.all_chunks = []
+            
             print("✓ Database cleared successfully")
         except Exception as e:
             print(f"✗ Error clearing database: {e}")
