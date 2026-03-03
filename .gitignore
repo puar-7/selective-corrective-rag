@@ -1,14 +1,35 @@
-# Python environment
-venv/
+# =========================
+# Python & Environments
+# =========================
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+venv/
+env/
+.venv/
 
-# Local Data (Crucial for your RAG)
-faiss_index/
-uploads/
-
-# Environment variables
+# =========================
+# Security & Configuration
+# =========================
 .env
+backend/.env
 
-# OS specific
+# =========================
+# Data, Models & Indexes
+# =========================
+# Ignore vector databases and serialized chunks
+*.pkl
+*.faiss
+backend/all_chunks.pkl
+backend/bm25_index.pkl
+backend/faiss_index/
+
+# Ignore uploaded documents (PDFs, etc.)
+backend/uploads/
+
+# =========================
+# OS & Editor Files
+# =========================
 .DS_Store
+.vscode/
+.idea/
